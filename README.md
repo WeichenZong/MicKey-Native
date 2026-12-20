@@ -8,7 +8,7 @@
 
 1. 解压 ZIP，双击 `MicKey-Setup.cmd`，等待安装完成。
 2. 插入接收器，打开 ChatGPT、Gemini 等应用，选择遥控器麦克风并允许访问。
-3. 点一下聊天输入框，按 **AI**，看到录音提示就可以说话了。
+3. 点一下聊天输入框，按 **语音键**，看到录音提示就可以说话了。
 
 <details>
 <summary>English</summary>
