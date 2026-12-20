@@ -399,10 +399,7 @@ def run():
                             live=hwnd
                             until=time.monotonic()+59.7
                             beat=0
-                            C.windll.user32.MessageBeep(0x40)
                         else:log("BLOCKED - microphone not opened")
-                    elif not msg.startswith(('WEB ','OK ')):
-                        C.windll.user32.MessageBeep(0x30)
             except Exception as ex:
                 end_guard(g)
                 g=None
@@ -792,7 +789,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()});
 设备依赖 Windows 识别出遥控器录音端点的 USB 祖先。找不到时不会改用默认麦克风，也无法保证遥控器处于静音。请拔掉 USB，检查 status.txt。
 静音会影响使用这支麦克风的所有软件。不要把耳机选成 AI 输入设备，否则它不受本工具控制。静音无法阻止硬件通电或独占访问。
 仅遥控器 AI 键能申请解除静音。网页快捷键只能测试按钮。第二次按键、切换前台、超时等尝试恢复静音，不会强制提交录音。切回后可能需手动结束上次听写。
-网页用临时标签标题标记判断前台。请等开麦提示音和应用录音提示后再说话。状态以 Windows 和 privacy.txt 最新检查为准。
+网页用临时标签标题标记判断前台。按键不播放提示音。请等应用显示录音状态后再说话。状态以 Windows 和 privacy.txt 最新检查为准。
 测试页仅检查静音效果，不会自行解除静音。退出后保持静音。卸载后需要自行解除静音。
 MicKey Native 1.4 | Windows 10 / 11 | USB 1915:1025
 
