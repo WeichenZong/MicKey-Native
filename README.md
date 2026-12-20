@@ -9,7 +9,7 @@ Use the microphone key on a USB air mouse to dictate in your AI chat. Press AI a
 **This is a software mute, not a hardware switch.** Only use with a verified USB 1915:1025 capture endpoint. Disconnect the receiver if in doubt. No other input, including a fallback laptop mic, is protected. Select the remote microphone inside your AI app. Other apps using the same device may hear audio while it is unmuted. Exclusive-mode audio can bypass software mute.
 
 - On startup the guard follows Windows Plug and Play parent devices. It refuses to unmute when no unique matching microphone is found. A missing match means the device may still be live.
-- Press AI in a supported foreground app. Wait for the app indicator and the Windows sound before speaking. Press again to mute before ending dictation. OK still acts as Enter.
+- Press AI in a supported foreground app. Wait for the recording indicator before speaking. MicKey no longer plays key sounds. Windows USB sound settings are unchanged. Press again to mute before ending dictation. OK still acts as Enter.
 - A foreground switch, lost web marker, 60-second limit or missing listener heartbeat triggers a mute attempt. This does not end an app's recording session. Some apps may need manual completion. An app can change its own mute state. A crash, suspended OS, device reconnect or failed driver can leave a gap in protection.
 - The 1.4 extension temporarily prefixes the tab title with a random MicKey marker after a start click. This is a focus hint, not authentication. Reload the extension and all AI tabs when upgrading. A site title change can mute early.
 - Reopen `%LOCALAPPDATA%\MicKeyNative\privacy.txt` to see the last check. Verify a recent timestamp and MUTED in Windows before relying on it. LIVE indicates an open window. UNVERIFIED means disconnect and investigate. The local meter stops on page hide or after 15 seconds. It does not unmute your microphone. Uninstalling leaves the mic muted if possible.
@@ -48,6 +48,8 @@ The Windows listener reads the remote's consumer-control reports. It sends F19 t
 Local status logs can include timestamps, foreground process names and mute status. Review before sharing. Remove the extension in the browser, then run `%LOCALAPPDATA%\MicKeyNative\Uninstall.cmd`. This removes the local launcher, sign-in shortcut and private environment. System Python remains installed.
 
 ## 中文说明
+
+1.4 已集成静音补丁，无需单独安装。MicKey 不再主动播放按键提示音，Windows 的 USB 插拔声音设置保持不变。请等应用显示录音状态后再说话。
 
 下载 ZIP，解压后双击 MicKey-Setup.cmd。安装后会打开中英文向导。首次使用网页版需要在扩展管理页开启开发者模式，加载 `%LOCALAPPDATA%\MicKeyNative\Browser`。升级时点扩展的重新加载按钮，刷新聊天网页。
 
