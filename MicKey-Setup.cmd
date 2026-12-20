@@ -49,7 +49,7 @@ if (!(Test-Path -LiteralPath $python)) {
     & $base -I -m venv $envFolder
     if ($LASTEXITCODE -ne 0) {throw 'Cannot create the private Python environment.'}
 }
-Write-Host '[2/3] Preparing the USB driver library...'
+Write-Host '[2/3] Installing dependencies for desktop apps, Chrome and Edge...'
 & $python -I -m pip --isolated install --disable-pip-version-check --only-binary=:all: --index-url https://pypi.org/simple hidapi==0.16.0 pycaw==20251023
 if ($LASTEXITCODE -ne 0) {throw 'Cannot install hidapi. Check Internet access and Python architecture.'}
 Write-Host '[3/3] Starting the remote listener...'
@@ -296,6 +296,14 @@ def end_guard(g):
     except sp.TimeoutExpired:pass
     try:silence()
     except Exception:log('UNVERIFIED at shutdown - check remote microphone')
+def same_page(p,hwnd):
+    p.stdin.write((str(hwnd)+' CHECK\n').encode())
+    p.stdin.flush()
+    try:return response(p,1)=='SAME'
+    except Exception:
+        finish(p)
+        raise
+
 def run():
     import hid
     from ctypes import wintypes as W
@@ -353,6 +361,7 @@ def run():
                 dev.open_path(path)
                 state("REMOTE CONNECTED - privacy guard active")
                 trigger=Trigger()
+                page=False
                 beat=0
                 while not stop.exists() and p.poll() is None and g.poll() is None:
                     raw=dev.read(64,80)
@@ -363,6 +372,11 @@ def run():
                             live=None
                             web=''
                             log("Session expired or lost focus")
+                        elif page and now>=beat and not same_page(p,live):
+                            if ask(g,'MUTE')!='MUTED':raise RuntimeError('Mute failed')
+                            live=None
+                            page=False
+                            log("Browser page changed or lost focus")
                         elif now>=beat:
                             g.stdin.write(b'BEAT\n')
                             g.stdin.flush()
@@ -370,13 +384,15 @@ def run():
                     if not raw or not trigger.feed(raw,now):continue
                     hwnd=fg()
                     ending=bool(live)
+                    extension=bool(web)
+                    page=False
                     live=None
                     web=''
                     if ask(g,'MUTE')!='MUTED':raise RuntimeError('Cannot confirm mute')
                     if not hwnd or hwnd!=fg():continue
                     old=marker(hwnd)
                     log("AI pressed - mute verified")
-                    p.stdin.write((str(hwnd)+(' END\n' if ending else ' START\n')).encode())
+                    p.stdin.write((str(hwnd)+(' END EXT\n' if extension or old else ' END\n' if ending else ' START\n')).encode())
                     p.stdin.flush()
                     try:msg=response(p,7)
                     except Exception:
@@ -393,6 +409,9 @@ def run():
                                 if web:break
                                 time.sleep(.04)
                             if not web:msg='SKIP no 1.4 browser acknowledgement; check extension'
+                    if msg.startswith('PAGE ') and not ending:
+                        page=same_page(p,hwnd)
+                        if not page:msg='SKIP browser page changed before opening'
                     log(msg.split('mic labels=')[0])
                     if not ending and (web or msg.endswith('requested native microphone')) and not stop.exists():
                         if ask(g,'OPEN '+str(hwnd)+' '+(web or '-'))=='LIVE':
@@ -467,9 +486,10 @@ def install():
             print("Check privacy.txt before use. Unplug if mute is unverified.")
             if (HOME/'privacy.txt').exists():print((HOME/'privacy.txt').read_text())
             print("Remote detected." if remote(hid) else "Waiting for remote. Plug in USB receiver.")
-            print("In Chrome: chrome://extensions > Reload MicKey, then refresh AI tabs. First install: Load unpacked.")
-            print("Select this folder and reload your AI tabs:",HOME/"Browser")
-            os.startfile(str(HOME/"Welcome.html"))
+            print("Chrome and Edge: focus a supported AI message box and press AI. No extension needed for accessible controls.")
+            print("Optional fallback for other pages:",HOME/"Browser")
+            try:os.startfile(str(HOME/"Welcome.html"))
+            except OSError:print("Open",HOME/"Welcome.html")
             return
         if proc.poll() is not None: break
         time.sleep(.1)
@@ -490,7 +510,7 @@ if __name__=="__main__":
     elif "--remove" in sys.argv:
         shortcut(True)
         stop_old()
-        for f in ("bridge.py","privacy.txt","status.txt","previous.txt","button.ps1","README.txt","Welcome.html","MicTest.html","LICENSE","Status.cmd","Uninstall.cmd","stop.flag","ready.flag"):
+        for f in ("extension-only.flag","bridge.py","privacy.txt","status.txt","previous.txt","button.ps1","README.txt","Welcome.html","MicTest.html","LICENSE","Status.cmd","Uninstall.cmd","stop.flag","ready.flag"):
             (HOME/f).unlink(missing_ok=True)
         for app in ("ChatGPT","Claude","Codex","Gemini","Copilot","Microsoft.Copilot","Perplexity","Grok","DeepSeek","Qwen","Kimi","Doubao","Poe","Mistral","ChatGLM","Yuanbao"): (HOME/(app+".mic")).unlink(missing_ok=True)
         for name in ("manifest.json","mic.js"): (HOME/"Browser"/name).unlink(missing_ok=True)
@@ -583,22 +603,71 @@ function Focus-Draft($scope,[IntPtr]$hw) {
         if($fields.Count -eq 1 -and [MicForeground]::GetForegroundWindow() -eq $hw){$fields[0].SetFocus();return}
     }
 }
-function Press-Mic([IntPtr]$hw,[bool]$onlyStop) {
+# Only accept a focused top-level document on an exact, supported HTTPS origin.
+$sites=@('chatgpt.com','chat.openai.com','gemini.google.com','claude.ai','copilot.microsoft.com','grok.com','www.perplexity.ai','perplexity.ai','chat.deepseek.com','chat.mistral.ai','chat.qwen.ai','www.kimi.com','www.doubao.com','poe.com','www.meta.ai','aistudio.google.com','chat.z.ai','chatglm.cn','yuanbao.tencent.com','www.tongyi.com')
+function Valid-Site([string]$url) {
+    $u=$null
+    if($url -notmatch '^https://[a-z0-9.-]+(:443)?(/|$)' -or ![Uri]::TryCreate($url,[UriKind]::Absolute,[ref]$u)){return $false}
+    return ($u.Scheme -eq 'https' -and $u.IsDefaultPort -and !$u.UserInfo -and $u.Host -in $sites)
+}
+if(!(Valid-Site 'https://chatgpt.com/') -or (Valid-Site 'https://chatgpt.com.invalid/') -or (Valid-Site 'https://chatgpt.com@invalid.com/') -or (Valid-Site 'http://chatgpt.com/')){throw 'Origin test failed'}
+function Active-Page([IntPtr]$hw) {
+    if([MicForeground]::GetForegroundWindow() -ne $hw){return}
+    $walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
+    $node=$AE::FocusedElement
+    $doc=$null
+    for($depth=0;$node -and $depth -lt 64;$depth++){
+        if($node.Current.ControlType -eq $CT::Document){
+            if($doc){return}
+            $doc=$node
+        }
+        if($node.Current.NativeWindowHandle -eq $hw.ToInt64()){break}
+        $node=$walker.GetParent($node)
+    }
+    if(!$doc -or !$node -or $depth -ge 64 -or $doc.Current.IsOffscreen){return}
+    $url=[string]$doc.GetCurrentPropertyValue([System.Windows.Automation.ValuePattern]::ValueProperty,$true)
+    if(!(Valid-Site $url)){
+        # LegacyIAccessible.Value is exposed by some Chromium builds.
+        $prop=[System.Windows.Automation.AutomationProperty]::LookupById(30093)
+        if(!$prop){return}
+        $url=[string]$doc.GetCurrentPropertyValue($prop,$true)
+    }
+    if(!(Valid-Site $url)){return}
+    $id=$doc.GetRuntimeId() -join '.'
+    if(!$id -or [MicForeground]::GetForegroundWindow() -ne $hw){return}
+    return [pscustomobject]@{Scope=$doc;Key=($id+'|'+$url)}
+}
+$script:pageKey=''
+function Same-Page([IntPtr]$hw) {
+    $current=Active-Page $hw
+    return ($current -and $script:pageKey -and $current.Key -ceq $script:pageKey)
+}
+function Press-Mic([IntPtr]$hw,[bool]$onlyStop,[bool]$extension) {
     if([MicForeground]::GetForegroundWindow() -ne $hw){return 'SKIP window changed'}
     $processId=0
     [void][MicForeground]::GetWindowThreadProcessId($hw,[ref]$processId)
     $exe=(Get-Process -Id $processId).ProcessName
-    if($exe -in @('chrome','msedge','brave','vivaldi','opera','arc','browser','dia','comet','chromium')){
-        return "WEB $exe"
+    $browserUi=$exe -in @('chrome','msedge')
+    if($browserUi){
+        if($extension -or (Test-Path -LiteralPath '.\extension-only.flag')){return "WEB $exe"}
+        try{$page=Active-Page $hw}catch{$page=$null}
+        if(!$page){return "WEB $exe"}
+        if($onlyStop -and $page.Key -cne $script:pageKey){return 'SKIP page changed'}
+        if($script:pageKey -cne $page.Key){$script:armedWindow=[IntPtr]::Zero}
+        $script:pageKey=$page.Key
+        $app=$exe
+        $scope=$page.Scope
+    }else{
+        if($exe -in @('brave','vivaldi','opera','arc','browser','dia','comet','chromium')){return "WEB $exe"}
+        $window=$AE::FromHandle($hw)
+        $target=Get-Target $window
+        if(!$target){return "SKIP unsupported process: $exe"}
+        $app=$target[0]
+        $scope=$target[1]
     }
-    $window=$AE::FromHandle($hw)
-    $target=Get-Target $window
-    if(!$target){return "SKIP unsupported process: $exe"}
-    $app=$target[0]
-    $scope=$target[1]
     $file=Join-Path (Get-Location).Path ($app+'.mic')
     $script:custom=''
-    if([MicForeground]::Held(17) -and [MicForeground]::Held(16)){
+    if(!$browserUi -and [MicForeground]::Held(17) -and [MicForeground]::Held(16)){
         if([MicForeground]::Held(18)){
             if(Test-Path -LiteralPath $file){Remove-Item -LiteralPath $file}
             return "OK $app binding cleared"
@@ -620,7 +689,7 @@ function Press-Mic([IntPtr]$hw,[bool]$onlyStop) {
         [IO.File]::WriteAllText($file,$script:custom)
         return "OK $app microphone binding saved"
     }
-    if(Test-Path -LiteralPath $file){$script:custom=[IO.File]::ReadAllText($file)}
+    if(!$browserUi -and (Test-Path -LiteralPath $file)){$script:custom=[IO.File]::ReadAllText($file)}
     $script:visibleCount=0
     $script:hints=@()
     $script:wantEnd=($script:armedWindow -eq $hw)
@@ -628,14 +697,16 @@ function Press-Mic([IntPtr]$hw,[bool]$onlyStop) {
     $found=@(Find-Mic $scope)
     $ending=($script:stops.Count -gt 0)
     if($ending){$found=$script:stops}
+    if($browserUi -and !$onlyStop -and !$found.Count){return "WEB $exe"}
     if(!$found.Count){return "MISS $app - visible buttons=$script:visibleCount"}
     if($found.Count -ne 1){return "SKIP $app - ambiguous buttons"}
     $pattern=$null
-    if(!$found[0].TryGetCurrentPattern($invoke,[ref]$pattern)){return "MISS $app - no InvokePattern"}
+    if(!$found[0].TryGetCurrentPattern($invoke,[ref]$pattern)){if($browserUi -and !$onlyStop){return "WEB $exe"};return "MISS $app - no InvokePattern"}
     if([MicForeground]::GetForegroundWindow() -ne $hw){return 'SKIP window changed'}
     if($found[0].Current.IsOffscreen -or !$found[0].Current.IsEnabled){return 'SKIP button changed'}
     $currentName=([string]$found[0].Current.Name).Trim()
     if(!$currentName){$currentName=([string]$found[0].Current.HelpText).Trim()}
+    if($browserUi -and !(Same-Page $hw)){return 'SKIP browser focus changed'}
     if($ending){
         if(!(Is-End $currentName)){return 'SKIP finish control changed'}
         $pattern.Invoke()
@@ -647,13 +718,19 @@ function Press-Mic([IntPtr]$hw,[bool]$onlyStop) {
     if($onlyStop){return "SKIP already muted; finish manually"}
     $pattern.Invoke()
     $script:armedWindow=$hw
-    return "OK $app - requested native microphone"
+    if($browserUi){return "PAGE $app - requested native microphone"}
+    return "OK $app - requested native microphone" 
 }
 [Console]::WriteLine('READY')
 while($null -ne ($line=[Console]::ReadLine())){
     try{
         $parts=$line.Split(' ')
-        $answer=Press-Mic ([IntPtr]([long]$parts[0])) ($parts[1] -eq 'END')
+        $hw=[IntPtr]([long]$parts[0])
+        if($parts[1] -eq 'CHECK'){
+            $answer=if(Same-Page $hw){'SAME'}else{'CHANGED'}
+        }else{
+            $answer=Press-Mic $hw ($parts[1] -eq 'END') ($parts[2] -eq 'EXT')
+        }
         [Console]::WriteLine([string]$answer)
     } catch {
         [Console]::WriteLine('ERROR UIA '+$_.Exception.GetType().Name+' line '+$_.InvocationInfo.ScriptLineNumber)
@@ -664,7 +741,7 @@ while($null -ne ($line=[Console]::ReadLine())){
 if exist "%LOCALAPPDATA%\MicKeyNative\status.txt" (
   start "" notepad.exe "%LOCALAPPDATA%\MicKeyNative\status.txt"
 ) else (
-  echo No status file. Run Install.cmd first.
+  echo No status file. Run MicKey-Setup.cmd first.
   pause
 )
 ::MICKEY-FILE Uninstall.cmd
@@ -697,20 +774,26 @@ if not exist "%PY%" (
 *{box-sizing:border-box}body{margin:0;background:#edf4f2;font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:#153a37}main{max-width:770px;margin:auto;padding:40px 20px}header,.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}article{border-radius:20px;background:#fff;padding:clamp(18px,5vw,38px);margin:22px 0}h1{font-size:clamp(26px,4vw,38px);line-height:1.2;margin:0 0 14px}h2{font-size:18px;margin:24px 0 10px}p{margin:8px 0;color:#436461}button,a{cursor:pointer;background:#096957;color:white;font:inherit;font-weight:600;border:0;text-decoration:none;border-radius:10px;padding:8px 14px}header button{background:#d7e9e4;color:#12594c}.row{background:#eef6f4;border-radius:12px;padding:10px}code{overflow-wrap:anywhere;font-size:14px}strong{letter-spacing:.04em}footer{font-size:14px}html:lang(en) [lang=zh],html:lang(zh) [lang=en]{display:none}
 </style><main>
 <header><strong>◉　MICKEY NATIVE　/　1.4</strong><button id="lang">中文 / English</button></header>
-<article><p><strong>1.4 BETA · Windows mute only / 仅软件静音</strong></p><p>先检查 <a href="privacy.txt">privacy.txt</a> 和系统静音状态。只有 MUTED 表示上次检查已静音。UNVERIFIED 或状态缺失请拔下接收器。浏览器须重新加载扩展并刷新标签页。请勿只凭页面提示判断静音。</p><p>Check Windows mute and privacy.txt before use. Disconnect if unverified. Maximum 60 seconds. The AI app may keep its audio session open.</p>
+<article><p><strong>1.4 · Windows mute only / 仅软件静音</strong></p><p>先检查 <a href="privacy.txt">privacy.txt</a> 和系统静音状态。只有 MUTED 表示上次检查已静音。UNVERIFIED 或状态缺失请拔下接收器。请勿只凭页面提示判断静音。</p><p>Check Windows mute and privacy.txt before use. Disconnect if unverified. Maximum 60 seconds. The AI app may keep its audio session open.</p>
 <h1 lang="en">MicKey is running.</h1><h1 lang="zh">MicKey 已启动</h1>
-<p lang="en">Using the desktop app? Plug in the receiver and press AI while the dictation button is visible. MicKey starts when you sign in.</p>
-<p lang="zh">只用桌面版可以直接试。插入接收器，看到听写按钮时按下遥控器 AI 键。下次登录 Windows 会自动启动。</p>
-<h2 lang="en">1　Open your browser's extensions page</h2><h2 lang="zh">1　复制对应地址，粘贴到浏览器地址栏</h2>
+<p lang="zh">Chrome、Edge 和桌面应用共用一个后台程序，登录 Windows 后自动启动。先确认上方静音状态，再试用。</p>
+<p lang="en">One listener handles Chrome, Edge and desktop apps at sign-in. Verify mute above before use.</p>
+<h2 lang="zh">1　选好遥控器麦克风</h2><h2 lang="en">1　Choose the remote microphone</h2>
+<p lang="zh">在应用或浏览器的麦克风设置中选择遥控器。网站首次请求时请自行确认权限。</p>
+<p lang="en">Select the remote input in your app or browser. Review the site's microphone request on first use.</p>
+<h2 lang="zh">2　打开聊天，点一下输入框</h2><h2 lang="en">2　Focus the message box</h2>
+<p lang="zh">看到听写按钮后按 AI，等录音标志出现再说话。再按 AI 结束。看到转写文字并检查焦点后，按 OK 发送。单次开麦最多 60 秒。</p>
+<p lang="en">With the dictation button visible, press AI and wait for the recording indicator. Press AI again to finish. Check the draft and focus before OK (Enter). Maximum 60 seconds.</p>
+<details><summary style="cursor:pointer;margin:18px 0;color:#096957"><b>Chrome / Edge · No response? / 没反应？展开备用扩展安装步骤</b></summary>
+<p lang="zh">仅当自动识别失败时使用。先复制对应地址到浏览器地址栏。已安装扩展的用户可重新加载并刷新 AI 页。</p>
+<p lang="en">Optional fallback. Copy the matching address to your browser. If already installed, reload the extension and refresh the AI page.</p>
 <div class="row"><code>chrome://extensions/</code><button data-copy>Chrome</button><code>edge://extensions/</code><button data-copy>Edge</button></div>
 <p lang="en">Click the browser name to copy the address and paste it into the address bar. Upgrading? Reload MicKey, refresh the AI tab and skip to step 3.</p>
 <p lang="zh">点击浏览器名称即可复制。旧版升级只需点 MicKey 的重新加载按钮，刷新 AI 网页后跳到第 3 步。</p>
 <h2 lang="en">2　Enable Developer mode and select Load unpacked</h2><h2 lang="zh">2　开启开发者模式，点「加载已解压的扩展程序」</h2>
 <div class="row"><code>%LOCALAPPDATA%\MicKeyNative\Browser</code><button data-copy>Copy / 复制</button></div>
 <p lang="en">Paste the path into the folder picker and select the folder. Refresh ChatGPT, Gemini or Claude.</p><p lang="zh">粘贴上面的路径并选中该文件夹。刷新 ChatGPT、Gemini 或 Claude 网页。</p>
-<h2 lang="en">3　Press AI to dictate</h2><h2 lang="zh">3　按一下 AI 开始听写</h2>
-<p lang="en">Allow microphone access in the AI app. Wait for the recording indicator, speak, then press again to finish where supported. Review the text, then press OK (Enter) in the focused chat box to send.</p>
-<p lang="zh">允许应用使用麦克风，出现录音提示再说话。再按一次尝试确认转写。看到文字并确认输入框有焦点，再按 OK（回车）发送。</p>
+<p lang="zh">如需优先使用扩展，见下方帮助。请勿将发送或通话按钮绑定为听写。</p></details>
 </article>
 <footer class="row"><a href="MicTest.html">Mic test / 测试收音</a><a href="README.txt">Help / 帮助</a><a href="status.txt">Status / 状态</a></footer>
 </main><script>
@@ -785,25 +868,25 @@ $('go').onclick=start;$('end').onclick=stop;$('device').onchange=stop;window.add
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()});
 </script></html>
 ::MICKEY-FILE README.txt
-1.4 预览版。先加载新版扩展并刷新全部页面，旧版扩展不会取得开麦许可。
+1.4 整合版。Chrome 和 Edge 默认自动识别前台网页。请先点聊天输入框，再按 AI。
 设备依赖 Windows 识别出遥控器录音端点的 USB 祖先。找不到时不会改用默认麦克风，也无法保证遥控器处于静音。请拔掉 USB，检查 status.txt。
 静音会影响使用这支麦克风的所有软件。不要把耳机选成 AI 输入设备，否则它不受本工具控制。静音无法阻止硬件通电或独占访问。
 仅遥控器 AI 键能申请解除静音。网页快捷键只能测试按钮。第二次按键、切换前台、超时等尝试恢复静音，不会强制提交录音。切回后可能需手动结束上次听写。
-网页用临时标签标题标记判断前台。按键不播放提示音。请等应用显示录音状态后再说话。状态以 Windows 和 privacy.txt 最新检查为准。
+自动模式检查前台文档和网址。备用扩展用临时标题标记判断前台。按键无提示音。请等应用显示录音状态后再说话。
 测试页仅检查静音效果，不会自行解除静音。退出后保持静音。卸载后需要自行解除静音。
 MicKey Native 1.4 | Windows 10 / 11 | USB 1915:1025
 
-从旧版更新：解压后运行 Install.cmd，再到 chrome://extensions 点击 MicKey 的重新加载按钮，刷新所有 AI 标签页。看到 1.4 才表示更新成功。
-AI 开始 → AI 结束并保留文字 → 看到文字且输入框获得焦点后，按 OK（Enter）发送。若应用要求 Ctrl+Enter，请先在应用中改成 Enter 发送。网页会将转写后的普通 Enter 视为 OK，Shift+Enter 仍可换行。
+升级和首次安装都只需运行 MicKey-Setup.cmd。如已安装备用扩展，请重新加载并刷新网页。
+AI 开始 → AI 结束并保留文字 → 看到文字且输入框获得焦点后，按 OK（Enter）发送。若应用要求 Ctrl+Enter，请先在应用中改成 Enter 发送。备用扩展会将转写后的普通 Enter 视为 OK，Shift+Enter 仍可换行。
 单击开始，听写状态下再单击尝试结束并转写。只在本工具发起录音后寻找结束按钮。不要在讲话过程中切换页面。没有暴露结束按钮的应用请手动结束。
-网页若无法识别结束按钮，在用 AI 键开始录音后，按住 Ctrl + Alt 单击结束录音的对勾，确认绑定，再按 AI。不要绑定发送。Ctrl + Shift + U 清除本网站两个绑定。
+仅备用扩展支持下列绑定。网页若无法识别结束按钮，在用 AI 键开始录音后，按住 Ctrl + Alt 单击结束录音的对勾，确认绑定，再按 AI。不要绑定发送。Ctrl + Shift + U 清除本网站两个绑定。
 桌面只识别明确标为停止听写、结束录音、转录等含义的命名按钮，无法确定时请手动点对勾。
-MicTest.html 是独立测试页，用 Chrome 打开，测试后请点停止。它不会改变浏览器或应用设置。Status.cmd 的 release report 包含软件处理时间，不等于真实按住时间，也不能证明麦克风是否持续送音。
+MicTest.html 是独立测试页，用 Chrome 打开，测试后请点停止。它不会改变浏览器或应用设置。
 
-运行 MicKey-Setup.cmd 或解压源码运行 Install.cmd。会尝试停止旧版、更新程序、立即运行并保留登录自启。不要同时运行 Air Mouse Remote 或旧 mic.py。
+运行 MicKey-Setup.cmd。会尝试停止旧版、更新程序、立即运行并保留登录自启。不要同时运行 Air Mouse Remote 或旧 mic.py。
 先检查已有 Python，缺少时尝试使用 WinGet 安装 Python 3.13，并在独立环境安装 hidapi。无需管理员权限。安装目录 %LOCALAPPDATA%\MicKeyNative。
 
-Chrome / Edge（首次需加载一次扩展）
+Chrome / Edge 备用扩展（自动识别失败才需要）。如需强制使用扩展，在 %LOCALAPPDATA%\MicKeyNative 下创建空文件 extension-only.flag，删除文件可恢复自动模式。
 1. 地址栏输入 chrome://extensions 或 edge://extensions 。启用开发者模式，选择“加载已解压的扩展程序”。
 2. 在文件夹选择框粘贴 %LOCALAPPDATA%\MicKeyNative\Browser 并选中该目录。请勿选择下载目录。更新扩展时点扩展卡片的重新加载按钮。
 3. 刷新已打开的 ChatGPT、Gemini、Claude 页面。加载后页面顶部短暂出现 MicKey 已就绪。保持页面在前台，等麦克风出现，按一下遥控器 AI 键。
@@ -819,7 +902,7 @@ Chrome / Edge（首次需加载一次扩展）
 通用
 后台不录音、不调用 Windows 听写。AI 键不触发发送，OK 和普通 Enter 无法区分。请在应用中允许麦克风，选择 Mic Device。看到应用录音后再讲话。
 处理和提交行为由应用控制。硬件如果只在按住时收音，讲话时需持续按住。
-浏览器前台按 AI 会向该窗口发出 F19，其他网站也可能收到这个按键。扩展只在 Browser/manifest.json 列出的 20 个 AI 网站域名运行，包括 ChatGPT、Gemini、Claude、Copilot、Grok、Perplexity、DeepSeek、Kimi、豆包、通义等。
+备用模式按 AI 会向该窗口发出 F19，其他网站也可能收到这个按键。扩展只在 Browser/manifest.json 列出的 20 个 AI 网站域名运行，包括 ChatGPT、Gemini、Claude、Copilot、Grok、Perplexity、DeepSeek、Kimi、豆包、通义等。
 手动绑定在扩展本地存储中按网站保存按钮特征，不会上传。浏览器需允许扩展在目标网站运行。页面改版后可能需要重新绑定。
 Status.cmd 查看状态。UI READY 表示桌面组件就绪，REMOTE CONNECTED 表示遥控器已连接。AI pressed 表示收到按键。
 WEB F19 sent 只说明发出了按键，页面提示和录音状态才说明应用是否响应。MISS 表示没有匹配的按钮，SKIP 表示跳过。
@@ -1067,3 +1150,4 @@ SOFTWARE.
   },true);
   window.addEventListener('load',()=>show('1.4 已就绪 · 按 AI 开始，再按结束'),{once:true});
 })();
+
