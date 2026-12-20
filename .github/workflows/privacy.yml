@@ -1,7 +1,7 @@
 name: MicKey privacy tests
 on:
   push:
-    branches: [privacy-v1.4]
+    branches: [main, privacy-v1.4]
     paths:
       - MicKey-Setup.cmd
       - .github/workflows/privacy.yml
@@ -32,6 +32,7 @@ jobs:
             [IO.File]::WriteAllText((Join-Path $pwd $name),$parts[$i+1])
             if($name.EndsWith('.ps1')){[void][scriptblock]::Create($parts[$i+1])}
           }
+          if($data.Contains('MessageBeep')){throw 'Unexpected key sound'}
           python -m pip install --only-binary=:all: hidapi==0.16.0 pycaw==20251023
           if($LASTEXITCODE){throw 'Dependency installation failed'}
           node --check Browser/mic.js
@@ -55,6 +56,7 @@ jobs:
           p=b.worker()
           try:
               assert b.response(p,20)=="READY"
+              assert not b.same_page(p,0)
           finally:b.finish(p)
           import subprocess
           worker_file=Path.cwd()/'fake_worker.py'
@@ -129,3 +131,4 @@ jobs:
           print('PASS guard transitions')
           '@ | Set-Content -Encoding utf8 verify.py
           python verify.py
+
