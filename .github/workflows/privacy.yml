@@ -1,0 +1,119 @@
+name: MicKey privacy tests
+on:
+  push:
+    branches: [privacy-v1.4]
+    paths:
+      - MicKey-Setup.cmd
+      - .github/workflows/privacy.yml
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Validate installer and dependencies
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $data=[IO.File]::ReadAllText((Resolve-Path 'MicKey-Setup.cmd').Path)
+          $parts=[regex]::Split($data,'(?m)^::MICKEY-FILE ([a-zA-Z0-9./_-]+)\r?\n')
+          if($parts.Length -ne 23){throw 'Bad file count'}
+          mkdir Browser
+          for($i=1;$i -lt $parts.Length;$i+=2){
+            $name=$parts[$i]
+            if($name.Contains('..') -or $name.StartsWith('/')){throw 'Invalid path'}
+            [IO.File]::WriteAllText((Join-Path $pwd $name),$parts[$i+1])
+            if($name.EndsWith('.ps1')){[void][scriptblock]::Create($parts[$i+1])}
+          }
+          python -m pip install --only-binary=:all: hidapi==0.16.0 pycaw==20251023
+          if($LASTEXITCODE){throw 'Dependency installation failed'}
+          node --check Browser/mic.js
+          if($LASTEXITCODE){throw 'Bad JS'}
+          python -I bridge.py --test
+          if($LASTEXITCODE){throw 'Python checks failed'}
+      - name: Simulate a remote without using audio hardware
+        shell: powershell
+        run: |
+          @'
+          import os, time, sys, tempfile, threading, queue, io, types
+          from pathlib import Path
+          os.environ["LOCALAPPDATA"]=str(Path.cwd().parent)
+          import bridge as b
+          import hid
+          from pycaw.pycaw import AudioUtilities
+          import inspect
+          inspect.signature(AudioUtilities.GetAllDevices).bind(data_flow=1,device_state=1)
+          assert not b.usb_remote("missing-test-device")
+          b.HOME=Path.cwd()
+          p=b.worker()
+          try:
+              assert b.response(p,20)=="READY"
+          finally:b.finish(p)
+          class V:
+              value=False
+              def GetMute(self):return self.value
+              def SetMute(self,i,_):self.value=bool(i)
+          v=V()
+          def devices(n):
+              return [types.SimpleNamespace(EndpointVolume=v)]*n
+          for n in (0,2):
+              b.endpoints=lambda:devices(n)
+              try:b.silence()
+              except RuntimeError:pass
+              else:raise AssertionError("ambiguous target")
+          b.endpoints=lambda:devices(1)
+          class F:
+              hwnd=42
+              def __call__(self):return self.hwnd
+          fg=F()
+          class Pipe:
+              def __init__(self):self.q=queue.Queue()
+              def __iter__(self):return iter(self.q.get,None)
+              def write(self,t):
+                  if t.strip():self.q.put(t.strip())
+                  return len(t)
+              def flush(self):pass
+          incoming=Pipe()
+          outgoing=Pipe()
+          b.C=types.SimpleNamespace(windll=types.SimpleNamespace(user32=types.SimpleNamespace(GetForegroundWindow=fg)))
+          b.sys=types.SimpleNamespace(stdin=incoming,stdout=outgoing)
+          b.print=lambda s,flush:outgoing.write(s)
+          tag='a'
+          b.marker=lambda h:tag
+          thread=threading.Thread(target=b.guard,daemon=True)
+          thread.start()
+          def command(s,reply):
+              incoming.write(s)
+              assert outgoing.q.get(timeout=5)==reply
+          command('CHECK','MUTED')
+          assert v.value
+          command('OPEN 7 -','BLOCKED')
+          command('OPEN 42 a','LIVE')
+          assert not v.value
+          command('MUTE','MUTED')
+          assert v.value
+          command('OPEN 42 a','LIVE')
+          tag='b'
+          time.sleep(.4)
+          assert v.value
+          command('OPEN 42 -','LIVE')
+          fg.hwnd=43
+          time.sleep(.4)
+          assert v.value
+          command('OPEN 43 -','LIVE')
+          time.sleep(2.5)
+          assert v.value
+          command('OPEN 43 -','LIVE')
+          incoming.q.put(None)
+          thread.join(4)
+          assert not thread.is_alive() and v.value
+          print('PASS guard transitions')
+          '@ | Set-Content -Encoding utf8 verify.py
+          python verify.py
