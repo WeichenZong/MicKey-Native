@@ -56,6 +56,18 @@ jobs:
           try:
               assert b.response(p,20)=="READY"
           finally:b.finish(p)
+          import subprocess
+          worker_file=Path.cwd()/'fake_worker.py'
+          worker_file.write_text("import sys,os\nfrom pathlib import Path\nsys.path.insert(0,str(Path.cwd()))\nimport bridge as m\nm.HOME=Path.cwd()\nm.endpoints=lambda:[]\nm.guard()\n")
+          pyw=Path(sys.executable).with_name('pythonw.exe')
+          child=subprocess.Popen([str(pyw),'-I',str(worker_file)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=subprocess.CREATE_NO_WINDOW)
+          try:
+              assert b.ask(child,'CHECK')=='UNVERIFIED'
+              assert b.ask(child,'OPEN 7 -')=='BLOCKED'
+          finally:
+              child.stdin.close()
+              child.wait(timeout=5)
+              assert child.returncode==0,child.stderr.read()
           class V:
               value=False
               def GetMute(self):return self.value
@@ -84,7 +96,7 @@ jobs:
           outgoing=Pipe()
           b.C=types.SimpleNamespace(windll=types.SimpleNamespace(user32=types.SimpleNamespace(GetForegroundWindow=fg)))
           b.sys=types.SimpleNamespace(stdin=incoming,stdout=outgoing)
-          b.print=lambda s,flush:outgoing.write(s)
+          b.print=lambda *args,**kw:print(*args,**kw) if 'file' in kw else outgoing.write(args[0])
           tag='a'
           b.marker=lambda h:tag
           thread=threading.Thread(target=b.guard,daemon=True)
